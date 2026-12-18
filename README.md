@@ -8,7 +8,7 @@ prompt berpanel, dropdown perintah, dan animasi ala Crush. Semua provider bicara
 API key: ketik `/connect`, pilih provider, lalu tempel key di dialog (Enter simpan). Key disimpan di
 ~/.config/claudia/keys (izin 600, teks biasa) dan dipakai lagi di sesi berikutnya. `/disconnect` menghapus
 key provider yang aktif. Alternatif: export GROQ_API_KEY=xxx (atau OPENAI_API_KEY, ANTHROPIC_API_KEY,
-GEMINI_API_KEY, VENICE_API_KEY, HF_TOKEN, ...); key dari environment tidak pernah ditulis ke disk.
+INFERWAY_API_KEY, GEMINI_API_KEY, VENICE_API_KEY, HF_TOKEN, ...); key dari environment tidak pernah ditulis ke disk.
 
 Perintah: ketik `/` buat dropdown (↑↓ pilih, Tab lengkapi, Enter jalankan, Esc tutup). Ctrl+P membuka palet
 perintah yang sama. /connect · /provider · /model · /system · /new · /close · /clear · /tab <n> · /key <kunci> · /disconnect · /help · /exit
@@ -21,6 +21,7 @@ System prompt: `/system` membuka editor (Ctrl+S simpan, Ctrl+R kembali ke bawaan
 
 Env opsional: CLAUDIA_PROVIDER, CLAUDIA_MODEL, CLAUDIA_NAME, CLAUDIA_SYSTEM (dikalahkan hasil edit),
 CLAUDIA_BASE_URL + CLAUDIA_API_KEY (provider "custom"). Pilihan terakhir disimpan di ~/.config/claudia/state.
+Inferway tersedia lewat `/connect` dengan key `INFERWAY_API_KEY` (base URL `https://api.inferway.ai/v1`).
 
 Hugging Face Space: pilih provider "HF Space" lewat /connect (isi HF_TOKEN), lalu ketik id Space di /model
 (mis. `owner/nama-space`) atau set env HF_SPACE. Dipanggil lewat API Gradio (`/gradio_api/call/chat`), nilai

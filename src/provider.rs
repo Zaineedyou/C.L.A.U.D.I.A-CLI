@@ -49,6 +49,8 @@ pub static ALL: &[Provider] = &[
       &["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]),
     p("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-4o-mini",
       &["gpt-4o-mini", "gpt-4o", "gpt-4.1", "gpt-4.1-mini", "o4-mini"]),
+    p("inferway", "Inferway", "https://api.inferway.ai/v1", "INFERWAY_API_KEY", "qwen/qwen4-35b-a3b-uncensored",
+      &["qwen/qwen4-35b-a3b-uncensored"]),
     p("anthropic", "Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "claude-sonnet-5-5",
       &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
     p("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY", "gemini-2.5-flash",
