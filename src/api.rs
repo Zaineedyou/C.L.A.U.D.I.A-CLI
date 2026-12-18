@@ -96,6 +96,8 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
     } else {
         mcp::Registry::default()
     };
+    let mut tools_executed = false;
+    let mut empty_reply_retry_used = false;
     let url = format!("{}/chat/completions", t.base_url);
 
     for _ in 0..MAX_ROUNDS {
@@ -120,8 +122,22 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
 
         let (text, calls) = read_stream(resp, tx).await?;
         if calls.is_empty() {
+            if should_retry_empty_tool_reply(tools_executed, &text, empty_reply_retry_used) {
+                empty_reply_retry_used = true;
+                messages.push(json!({
+                    "role": "system",
+                    "content": "You have already received the tool results above, but your last response was empty. Answer the original user now using those results. If a tool failed, explain the failure; do not silently end."
+                }));
+                continue;
+            }
+            if tools_executed && text.trim().is_empty() {
+                let _ = tx.send(Ev::Chunk(
+                    "\n\n[Claudia: model mengembalikan jawaban kosong setelah tools selesai. Coba kirim lagi atau ganti model.]".to_string(),
+                ));
+            }
             return Ok(());
         }
+        tools_executed = true;
 
         let calls_json: Vec<Value> = calls
             .iter()
@@ -161,6 +177,10 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
     }
     let _ = tx.send(Ev::Chunk("\n\n(berhenti: terlalu banyak langkah tool)".to_string()));
     Ok(())
+}
+
+fn should_retry_empty_tool_reply(tools_executed: bool, text: &str, retry_used: bool) -> bool {
+    tools_executed && text.trim().is_empty() && !retry_used
 }
 
 /// Baca satu balasan streaming: teks dikirim ke layar, panggilan alat dikumpulkan buat dijalankan.
@@ -407,4 +427,17 @@ async fn stream_space(client: &Client, t: &Target, history: &[Message], tx: &Tx)
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tool_reply_tests {
+    use super::should_retry_empty_tool_reply;
+
+    #[test]
+    fn empty_reply_after_tool_is_retried_once() {
+        assert!(should_retry_empty_tool_reply(true, "  \n", false));
+        assert!(!should_retry_empty_tool_reply(true, "done", false));
+        assert!(!should_retry_empty_tool_reply(true, "", true));
+        assert!(!should_retry_empty_tool_reply(false, "", false));
+    }
 }
