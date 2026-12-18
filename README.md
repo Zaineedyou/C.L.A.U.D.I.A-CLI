@@ -11,7 +11,7 @@ key provider yang aktif. Alternatif: export GROQ_API_KEY=xxx (atau OPENAI_API_KE
 INFERWAY_API_KEY, GEMINI_API_KEY, VENICE_API_KEY, HF_TOKEN, ...); key dari environment tidak pernah ditulis ke disk.
 
 Perintah: ketik `/` buat dropdown (↑↓ pilih, Tab lengkapi, Enter jalankan, Esc tutup). Ctrl+P membuka palet
-perintah yang sama. /connect · /provider · /model · /system · /new · /close · /clear · /tab <n> · /key <kunci> · /disconnect · /help · /exit
+perintah yang sama. /connect · /provider · /model · /system · /tools · /new · /close · /clear · /tab <n> · /key <kunci> · /disconnect · /help · /exit
 Tombol: Ctrl+O model · Enter kirim · Esc batal · Ctrl+L bersih · Ctrl+C keluar
 Tab sesi: klik/sentuh tab atau "+" · Ctrl+N sesi baru · Ctrl+W tutup · Alt+panah / Alt+1..9 pindah tab · roda/geser menggulir
 
@@ -34,10 +34,24 @@ folder ini, Ctrl+T file tersembunyi, Ctrl+G home, Ctrl+R root, ketik buat filter
 dan menulis `@path` di pesan melampirkan file/folder itu. Lampiran tampil di atas prompt (Ctrl+X atau `/detach` melepas)
 dan isinya dikirim bareng pesan berikutnya. Hanya teks (maks 100 KB per file, 300 KB per pesan); file biner ditolak.
 
-Akses file untuk model: model punya alat baca (read-only) ke seluruh file di perangkat (list_dir, read_file, find_files, grep),
-tapi alat itu cuma ditawarkan pada giliran yang pesan lu jelas meminta soal file/folder (mis. "baca file ~/a.txt", "lihat isi
-folder download", atau menyebut path), dan system prompt memerintahkannya tidak menjelajah sendiri. Tiap pemakaian alat tampil
-sebagai baris `◈ baca ...` di atas balasan. `/akses auto` (bawaan), `/akses on` (selalu ditawarkan), `/akses off` (mati);
-env CLAUDIA_FILES mengatur nilai awal. Model tidak bisa menulis atau menghapus file. Hasil baca tidak disimpan di riwayat,
-jadi pertanyaan lanjutan soal file yang sama mungkin membacanya lagi. Provider harus mendukung function calling (Groq, OpenAI,
-OpenRouter, dll.); kalau tidak, otomatis lanjut tanpa baca file.
+Tools: `list_dir`, `read_file`, `find_files`, `grep`, `exec_command`, `write_file`, dan `edit_file`. Pada mode `auto` (bawaan),
+tools ditawarkan untuk permintaan coding/file/command yang relevan. `/tools on` selalu menawarkan tools, `/tools off` mematikannya;
+`/akses` tetap menjadi alias dan `CLAUDIA_FILES=auto|on|off` mengatur nilai awal. Command, penulisan/edit file, dan setiap MCP tool
+memerlukan persetujuan di TUI (`y`/Enter izinkan, `n`/Esc tolak). Output command dibatasi 60 KB; file yang ditulis maksimal 2 MB.
+
+MCP mendukung server **stdio lokal**. Simpan konfigurasi di `~/.config/claudia/mcp.json` (atau `$XDG_CONFIG_HOME/claudia/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"],
+      "env": {}
+    }
+  }
+}
+```
+
+Format `mcp` server lokal OpenCode (`type: "local"`, `command` array, `environment`, `enabled`) juga diterima. Tools MCP muncul
+dengan nama `mcp__<server>__<tool>`. Provider harus mendukung OpenAI-compatible function calling; kalau tidak, chat lanjut tanpa tools.

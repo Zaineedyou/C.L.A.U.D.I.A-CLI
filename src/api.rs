@@ -4,11 +4,12 @@ use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{json, Value};
-use tokio::task::JoinHandle;
+use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
     chat::{Message, Role},
     event::{Ev, Tx},
+    mcp,
     tools,
 };
 
@@ -19,7 +20,7 @@ pub struct Target {
     pub base_url: String,
     pub key: Option<String>,
     pub model: String,
-    /// Tawarkan alat baca file ke model pada permintaan ini.
+    /// Tawarkan built-in tools dan MCP ke model pada permintaan ini.
     pub tools: bool,
 }
 
@@ -79,12 +80,28 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
     }
     let mut messages: Vec<Value> = history.iter().map(Message::to_json).collect();
     let mut use_tools = t.tools;
+    let mcp = if use_tools {
+        match mcp::Registry::discover().await {
+            Ok(registry) => {
+                for warning in registry.warnings() {
+                    let _ = tx.send(Ev::Tool(format!("MCP server dilewati: {warning}")));
+                }
+                registry
+            }
+            Err(e) => {
+                let _ = tx.send(Ev::Tool(format!("MCP config gagal: {e:#}")));
+                mcp::Registry::default()
+            }
+        }
+    } else {
+        mcp::Registry::default()
+    };
     let url = format!("{}/chat/completions", t.base_url);
 
     for _ in 0..MAX_ROUNDS {
         let mut body = json!({ "model": t.model, "messages": messages, "stream": true });
         if use_tools {
-            body["tools"] = tools::definitions();
+            body["tools"] = tools::definitions_with_mcp(&mcp.definitions());
         }
         let resp = authed(client.post(&url), t).json(&body).send().await.context("gagal konek")?;
         let status = resp.status();
@@ -95,7 +112,7 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
             if use_tools && matches!(code, 400 | 404 | 422) && (lower.contains("tool") || lower.contains("function")) {
                 // Provider atau model ini tidak mengerti alat: lanjut sebagai chat biasa.
                 use_tools = false;
-                let _ = tx.send(Ev::Tool("model ini nggak mendukung alat file, lanjut tanpa baca file".to_string()));
+                let _ = tx.send(Ev::Tool("model ini nggak mendukung tools, lanjut tanpa tools".to_string()));
                 continue;
             }
             bail!("{status}: {}", text.chars().take(160).collect::<String>());
@@ -114,16 +131,35 @@ async fn stream_chat(client: &Client, t: &Target, history: &[Message], tx: &Tx) 
         messages.push(json!({ "role": "assistant", "content": content, "tool_calls": calls_json }));
 
         for call in calls {
-            let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-            let _ = tx.send(Ev::Tool(tools::label(&call.name, &args)));
-            let name = call.name.clone();
-            let result = tokio::task::spawn_blocking(move || tools::run(&name, &args))
-                .await
-                .unwrap_or_else(|e| format!("Error: {e}"));
+            let args: Value = match serde_json::from_str(&call.args) {
+                Ok(args) => args,
+                Err(e) => {
+                    messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": format!("Error parsing arguments: {e}") }));
+                    continue;
+                }
+            };
+            let label = tools::label(&call.name, &args);
+            if tools::requires_approval(&call.name) {
+                let detail = serde_json::to_string_pretty(&args).unwrap_or_else(|_| args.to_string());
+                let (reply, approved) = oneshot::channel();
+                if tx.send(Ev::Approval { label: label.clone(), detail, reply }).is_err() || !approved.await.unwrap_or(false) {
+                    messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": "Tool ditolak atau dibatalkan user." }));
+                    continue;
+                }
+            }
+            let _ = tx.send(Ev::Tool(label));
+            let result = if call.name.starts_with("mcp__") {
+                mcp.call(&call.name, args).await.unwrap_or_else(|e| format!("Error MCP: {e:#}"))
+            } else {
+                let name = call.name.clone();
+                tokio::task::spawn_blocking(move || tools::run(&name, &args))
+                    .await
+                    .unwrap_or_else(|e| format!("Error: {e}"))
+            };
             messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result }));
         }
     }
-    let _ = tx.send(Ev::Chunk("\n\n(berhenti: terlalu banyak langkah baca file)".to_string()));
+    let _ = tx.send(Ev::Chunk("\n\n(berhenti: terlalu banyak langkah tool)".to_string()));
     Ok(())
 }
 

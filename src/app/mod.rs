@@ -6,6 +6,7 @@ use commands::{filter, Cmd, COMMANDS};
 use std::{collections::HashMap, time::Instant};
 
 use reqwest::Client;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::{
@@ -40,6 +41,12 @@ pub enum Notice {
     Error(String),
 }
 
+pub struct Approval {
+    pub label: String,
+    pub detail: String,
+    pub reply: oneshot::Sender<bool>,
+}
+
 pub struct App {
     pub cfg: Config,
     pub messages: Vec<Message>,
@@ -59,6 +66,7 @@ pub struct App {
     /// Posisi baris tab di layar, diisi tiap frame; dipakai buat mengenali klik.
     pub tab_area: ratatui::layout::Rect,
     pub notice: Option<Notice>,
+    pub approval: Option<Approval>,
     pub scroll: usize,
     pub tick: usize,
     /// 0 = layar awal, SLIDE_FRAMES = layar sesi penuh.
@@ -90,6 +98,7 @@ impl App {
             active: 0,
             tab_area: ratatui::layout::Rect::default(),
             notice: None,
+            approval: None,
             scroll: 0,
             tick: 0,
             slide: 0,
@@ -115,6 +124,9 @@ impl App {
                         msg.tools.push(label);
                     }
                 }
+            }
+            Ev::Approval { label, detail, reply } => {
+                self.approval = Some(Approval { label, detail, reply });
             }
             Ev::Chunk(text) => {
                 // Sisa potongan dari balasan yang sudah dibatalkan atau beda tab dibuang.
@@ -218,12 +230,12 @@ impl App {
         self.attachments.clear();
         self.messages.push(Message::new(Role::User, text).with_files(labels, context));
 
-        // Alat file cuma ditawarkan kalau user memintanya (atau /akses on); Space Gradio tidak punya alat.
+        // Tools hanya ditawarkan untuk permintaan yang relevan (atau /akses on); Space Gradio tidak punya tools.
         let tools_on = !p.is_space()
             && match self.access {
                 Access::Always => true,
                 Access::Never => false,
-                Access::Auto => tools::asks_for_files(&self.messages.last().map(|m| m.content.clone()).unwrap_or_default()),
+                Access::Auto => tools::asks_for_tools(&self.messages.last().map(|m| m.content.clone()).unwrap_or_default()),
             };
         let mut system = self.cfg.system.clone();
         if tools_on {
@@ -258,10 +270,18 @@ impl App {
     }
 
     fn cancel(&mut self) {
+        self.approval = None;
         if let Some(task) = self.task.take() {
             task.abort();
         }
         self.finish_stream();
+    }
+
+    pub(super) fn answer_approval(&mut self, approved: bool) {
+        if let Some(pending) = self.approval.take() {
+            let _ = pending.reply.send(approved);
+            self.notice = Some(Notice::Info(if approved { "tool disetujui" } else { "tool ditolak" }.into()));
+        }
     }
 
     fn clear(&mut self) {

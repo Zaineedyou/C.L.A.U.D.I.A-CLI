@@ -18,7 +18,13 @@ impl App {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        if ctrl && key.code == KeyCode::Char('c') {
+        if self.approval.is_some() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => self.answer_approval(true),
+                KeyCode::Char('n') | KeyCode::Esc => self.answer_approval(false),
+                _ => {}
+            }
+        } else if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
         } else if self.editor.is_some() {
             self.editor_key(key.code, ctrl);

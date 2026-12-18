@@ -1,7 +1,7 @@
 use std::{thread, time::Duration};
 
 use ratatui::crossterm::event::{self, Event, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 /// Semua yang bisa membangunkan loop utama.
 pub enum Ev {
@@ -11,6 +11,8 @@ pub enum Ev {
     Chunk(String),
     /// Model memakai alat file; isinya ringkasan buat layar.
     Tool(String),
+    /// Persetujuan eksplisit user sebelum menjalankan command, menulis file, atau MCP tool.
+    Approval { label: String, detail: String, reply: oneshot::Sender<bool> },
     Done,
     Failed(String),
     Models {

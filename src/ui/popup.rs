@@ -1,6 +1,6 @@
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Padding, Paragraph},
+    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
 };
 
 use crate::{
@@ -20,6 +20,25 @@ pub fn draw(f: &mut Frame, app: &App) {
     key_popup(f, app);
     browser_popup(f, app);
     picker_popup(f, app);
+    approval_popup(f, app);
+}
+
+fn approval_popup(f: &mut Frame, app: &App) {
+    let Some(pending) = &app.approval else { return };
+    let area = centered(f.area(), 88, 12);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(ERR))
+        .style(Style::new().fg(FG))
+        .padding(Padding::horizontal(1))
+        .title(Line::from(vec![Span::raw(" "), Span::styled("Izinkan tool?", fg(ERR)), Span::raw(" ")]))
+        .title_bottom(Span::styled(" y / enter izinkan · n / esc tolak ", fg(DIM)));
+    let inner = block.inner(area);
+    anim::frost(f, area, 0.9);
+    f.render_widget(block, area);
+    let mut lines = vec![Line::from(Span::styled(pending.label.clone(), fg(HEAD)))];
+    lines.extend(pending.detail.lines().map(|line| Line::from(Span::styled(line.to_string(), fg(FG)))));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 /// Browser file: folder aktif di judul, daftar isi dengan ukuran; dibuka hanya atas perintah user.

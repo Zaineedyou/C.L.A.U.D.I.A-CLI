@@ -19,7 +19,7 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd { name: "system", desc: "Edit system prompt", arg: false },
     Cmd { name: "files", desc: "Jelajahi file di perangkat dan lampirkan", arg: false },
     Cmd { name: "attach", desc: "Lampirkan file/folder: /attach <path>", arg: true },
-    Cmd { name: "akses", desc: "Akses file buat model: auto / on / off", arg: true },
+    Cmd { name: "tools", desc: "Tools coding/MCP: auto / on / off", arg: true },
     Cmd { name: "detach", desc: "Lepas semua lampiran", arg: false },
     Cmd { name: "new", desc: "Sesi baru", arg: false },
     Cmd { name: "close", desc: "Tutup sesi ini", arg: false },
@@ -93,16 +93,16 @@ impl App {
             ("/attach", path) => {
                 self.attach(&files::expand(path));
             }
-            ("/akses", "") => {
+            ("/akses" | "/tools", "") => {
                 let label = self.access.label();
-                self.info(format!("akses file model: {label} (ubah: /akses auto|on|off)"));
+                self.info(format!("akses tools model: {label} (ubah: /tools auto|on|off)"));
             }
-            ("/akses", mode) => match Access::parse(mode) {
+            ("/akses" | "/tools", mode) => match Access::parse(mode) {
                 Some(access) => {
                     self.access = access;
-                    self.info(format!("akses file model: {}", access.label()));
+                    self.info(format!("akses tools model: {}", access.label()));
                 }
-                None => self.err("pakai: /akses auto|on|off"),
+                None => self.err("pakai: /tools auto|on|off"),
             },
             ("/detach", _) => {
                 self.attachments.clear();

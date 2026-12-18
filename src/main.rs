@@ -7,6 +7,7 @@ mod event;
 mod files;
 mod input;
 mod keyentry;
+mod mcp;
 mod picker;
 mod provider;
 mod tools;

@@ -1,7 +1,13 @@
-//! Alat baca file untuk model (read-only). Alat cuma ditawarkan ke model pada giliran yang user minta
-//! secara eksplisit (lihat `Access` dan `asks_for_files`); model tidak bisa menulis atau menghapus apa pun.
+//! Built-in file and command tools. Destructive tools require explicit approval in the TUI.
 
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{json, Value};
 
@@ -9,6 +15,7 @@ use crate::files;
 
 const READ_CAP: u64 = 2_000_000;
 const MAX_OUT: usize = 60_000;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LIST: usize = 300;
 const MAX_HITS: usize = 100;
 const MAX_VISITED: usize = 20_000;
@@ -16,10 +23,9 @@ const MAX_DEPTH: usize = 8;
 const SKIP_DIRS: [&str; 2] = [".git", "node_modules"];
 
 /// Ditambahkan ke system prompt hanya pada giliran yang alat file ditawarkan.
-pub const TOOL_PROMPT: &str = "\n\nKamu punya akses baca (read-only) ke file di perangkat user lewat alat list_dir, read_file, \
-find_files, dan grep. Pakai alat itu HANYA kalau user secara eksplisit menyuruhmu melihat, membaca, atau \
-mencari file/folder di pesan terbarunya. Jangan menjelajah sendiri, jangan membuka file yang tidak disebut atau \
-tidak perlu, dan kalau user belum menyebut lokasinya, tanya dulu. Baca seperlunya saja.";
+pub const TOOL_PROMPT: &str = "\n\nKamu dapat membaca file dan mengerjakan tugas coding lewat tools. Gunakan seperlunya hanya untuk \
+permintaan user yang sedang dibahas. Eksekusi command, penulisan/pengubahan file, dan MCP tools akan meminta \
+persetujuan user sebelum dijalankan. Jangan mengklaim aksi berhasil sebelum melihat hasil tool.";
 
 /// Seberapa bebas model boleh membaca file.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +86,13 @@ pub fn asks_for_files(text: &str) -> bool {
     let has_object = words.iter().any(|w| OBJECTS.contains(w));
     let has_strong = words.iter().any(|w| STRONG_OBJECTS.contains(w));
     (has_action && has_object) || has_strong
+}
+
+pub fn asks_for_tools(text: &str) -> bool {
+    if asks_for_files(text) { return true; }
+    let lower = text.to_lowercase();
+    ["ubah", "edit", "buat", "bikin", "tambah", "tambahkan", "fitur", "tool", "tools", "mcp", "tulis", "implement", "implementasikan", "fix", "perbaiki", "refactor", "run", "jalankan", "execute", "command", "terminal", "shell", "build", "compile", "test", "uji", "install", "hapus", "delete", "commit", "push", "repo", "coding", "code"]
+        .iter().any(|word| lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == *word))
 }
 
 /// Definisi alat dalam format function-calling OpenAI.
@@ -145,8 +158,21 @@ pub fn definitions() -> Value {
                     "required": ["path", "query"]
                 }
             }
-        }
+        },
+        {"type":"function","function":{"name":"exec_command","description":"Run a shell command in the current working directory. Requires user approval.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"write_file","description":"Create or overwrite a UTF-8 text file. Requires user approval.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+        {"type":"function","function":{"name":"edit_file","description":"Replace one exact, unique text occurrence in a UTF-8 file. Requires user approval.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}}}
     ])
+}
+
+pub fn definitions_with_mcp(mcp: &[Value]) -> Value {
+    let mut all = definitions().as_array().cloned().unwrap_or_default();
+    all.extend_from_slice(mcp);
+    Value::Array(all)
+}
+
+pub fn requires_approval(name: &str) -> bool {
+    matches!(name, "exec_command" | "write_file" | "edit_file") || name.starts_with("mcp__")
 }
 
 /// Teks pendek buat ditampilkan ke user setiap kali model memakai alat.
@@ -157,6 +183,10 @@ pub fn label(name: &str, args: &Value) -> String {
         "read_file" => format!("baca {path}"),
         "find_files" => format!("cari nama '{}' di {path}", args["name"].as_str().unwrap_or("?")),
         "grep" => format!("cari teks '{}' di {path}", args["query"].as_str().unwrap_or("?")),
+        "exec_command" => format!("jalankan command: {}", args["command"].as_str().unwrap_or("?")),
+        "write_file" => format!("tulis file {path}"),
+        "edit_file" => format!("edit file {path}"),
+        name if name.starts_with("mcp__") => format!("MCP tool {name}"),
         other => other.to_string(),
     }
 }
@@ -168,6 +198,9 @@ pub fn run(name: &str, args: &Value) -> String {
         "read_file" => read_file(args),
         "find_files" => find_files(args),
         "grep" => grep(args),
+        "exec_command" => exec_command(args),
+        "write_file" => write_file(args),
+        "edit_file" => edit_file(args),
         other => format!("Error: alat '{other}' nggak dikenal"),
     };
     cap(result)
@@ -180,6 +213,88 @@ fn cap(mut text: String) -> String {
         text.push_str("\n... (dipotong)");
     }
     text
+}
+
+fn exec_command(args: &Value) -> String {
+    let Some(command) = args["command"].as_str() else { return "Error: parameter command wajib".into() };
+    let child = if cfg!(windows) {
+        Command::new("cmd.exe").args(["/C", command]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    } else {
+        Command::new("sh").args(["-c", command]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => return format!("Error menjalankan command: {e}"),
+    };
+    let Some(stdout) = child.stdout.take() else { return "Error: stdout command tidak tersedia".into() };
+    let Some(stderr) = child.stderr.take() else { return "Error: stderr command tidak tersedia".into() };
+    let out_reader = thread::spawn(move || read_capped(stdout));
+    let err_reader = thread::spawn(move || read_capped(stderr));
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < COMMAND_TIMEOUT => thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    let (stdout, stdout_cut) = out_reader.join().unwrap_or_default();
+    let (stderr, stderr_cut) = err_reader.join().unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&stdout).to_string();
+    if !stderr.is_empty() { text.push_str("\n[stderr]\n"); text.push_str(&String::from_utf8_lossy(&stderr)); }
+    if stdout_cut || stderr_cut { text.push_str("\n... (output dibatasi)"); }
+    if timed_out { text.push_str("\n[command dihentikan: timeout 60 detik]"); }
+    if let Some(status) = status {
+        text.push_str(&format!("\n[exit status: {}]", status.code().map_or_else(|| "signal".into(), |c| c.to_string())));
+    }
+    text
+}
+
+fn read_capped(mut reader: impl Read) -> (Vec<u8>, bool) {
+    let mut output = Vec::with_capacity(MAX_OUT);
+    let mut buffer = [0u8; 4096];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let remaining = MAX_OUT.saturating_sub(output.len());
+                output.extend_from_slice(&buffer[..count.min(remaining)]);
+                truncated |= count > remaining;
+            }
+        }
+    }
+    (output, truncated)
+}
+
+fn write_file(args: &Value) -> String {
+    let (Some(raw), Some(content)) = (args["path"].as_str(), args["content"].as_str()) else { return "Error: parameter path dan content wajib".into() };
+    if content.len() > 2_000_000 { return "Error: file melebihi batas 2 MB".into(); }
+    let path = files::expand(raw);
+    if let Some(parent) = path.parent() { if let Err(e) = fs::create_dir_all(parent) { return format!("Error membuat folder: {e}"); } }
+    match fs::write(&path, content) { Ok(()) => format!("Berhasil menulis {} ({} byte)", path.display(), content.len()), Err(e) => format!("Error menulis {}: {e}", path.display()) }
+}
+
+fn edit_file(args: &Value) -> String {
+    let (Some(raw), Some(old), Some(new)) = (args["path"].as_str(), args["old_text"].as_str(), args["new_text"].as_str()) else { return "Error: path, old_text, dan new_text wajib".into() };
+    if old.is_empty() { return "Error: old_text tidak boleh kosong".into(); }
+    let path = files::expand(raw);
+    let text = match fs::read_to_string(&path) { Ok(s) => s, Err(e) => return format!("Error membaca {}: {e}", path.display()) };
+    let mut matches = text.match_indices(old);
+    let Some((at, _)) = matches.next() else { return "Error: old_text tidak ditemukan; file tidak diubah".into() };
+    if matches.next().is_some() { return "Error: old_text muncul lebih dari sekali; file tidak diubah".into(); }
+    let mut updated = text;
+    updated.replace_range(at..at + old.len(), new);
+    match fs::write(&path, updated) { Ok(()) => format!("Berhasil mengedit {}", path.display()), Err(e) => format!("Error menulis {}: {e}", path.display()) }
 }
 
 fn list_dir(args: &Value) -> String {
@@ -372,5 +487,32 @@ mod tests {
         assert!(Access::parse("ON") == Some(Access::Always));
         assert!(Access::parse("mati") == Some(Access::Never));
         assert!(Access::parse("entah").is_none());
+    }
+
+    #[test]
+    fn coding_requests_enable_tools_but_smalltalk_does_not() {
+        assert!(asks_for_tools("tambahkan fitur MCP dan tools execution"));
+        assert!(asks_for_tools("jalankan cargo test di repo ini"));
+        assert!(!asks_for_tools("halo apa kabar"));
+    }
+
+    #[test]
+    fn mutation_and_mcp_tools_require_approval() {
+        assert!(requires_approval("exec_command"));
+        assert!(requires_approval("write_file"));
+        assert!(requires_approval("mcp__github__create_issue"));
+        assert!(!requires_approval("read_file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_tool_captures_output_and_exit_code() {
+        let output = run(
+            "exec_command",
+            &json!({ "command": "printf stdout; printf stderr >&2; exit 7" }),
+        );
+        assert!(output.contains("stdout"));
+        assert!(output.contains("[stderr]\nstderr"), "{output:?}");
+        assert!(output.contains("[exit status: 7]"), "{output:?}");
     }
 }
