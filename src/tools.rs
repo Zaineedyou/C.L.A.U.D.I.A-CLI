@@ -15,17 +15,36 @@ use crate::files;
 
 const READ_CAP: u64 = 2_000_000;
 const MAX_OUT: usize = 60_000;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LIST: usize = 300;
 const MAX_HITS: usize = 100;
 const MAX_VISITED: usize = 20_000;
 const MAX_DEPTH: usize = 8;
 const SKIP_DIRS: [&str; 2] = [".git", "node_modules"];
 
-/// Ditambahkan ke system prompt hanya pada giliran yang alat file ditawarkan.
-pub const TOOL_PROMPT: &str = "\n\nKamu dapat membaca file dan mengerjakan tugas coding lewat tools. Gunakan seperlunya hanya untuk \
-permintaan user yang sedang dibahas. Eksekusi command, penulisan/pengubahan file, dan MCP tools akan meminta \
-persetujuan user sebelum dijalankan. Jangan mengklaim aksi berhasil sebelum melihat hasil tool.";
+/// Instruksi OpenCode-style: beri model platform dan shell nyata agar sintaks command cocok.
+pub fn tool_prompt() -> String {
+    let shell = shell_spec();
+    let syntax = match shell.kind {
+        ShellKind::PowerShell => "Use PowerShell syntax (Get-ChildItem, Get-Content, Select-Object, $HOME); do not use Bash commands or redirections.",
+        ShellKind::Cmd => "Use cmd.exe syntax (dir, type, findstr, %USERPROFILE%); do not use Bash or PowerShell syntax.",
+        ShellKind::Bash => "Use Bash syntax (ls, grep, head, $HOME); quote paths containing spaces.",
+        ShellKind::Zsh => "Use zsh/POSIX syntax; avoid Bash-only features and quote unmatched glob characters.",
+        ShellKind::Fish => "Use fish syntax; do not assume Bash variable or redirection syntax.",
+        ShellKind::Nu => "Use Nushell syntax; do not assume Bash or PowerShell syntax.",
+        ShellKind::Posix => "Use POSIX sh syntax; do not assume Bash-only features.",
+    };
+    format!(
+        "\n\nKamu dapat membaca file dan mengerjakan tugas coding lewat tools. Gunakan seperlunya hanya untuk permintaan user yang sedang dibahas. \
+Perintah dijalankan pada {} menggunakan shell `{}`. {} \
+Jika perlu pindah direktori, gunakan parameter workdir; hindari `cd` di dalam command. \
+Eksekusi command, penulisan/pengubahan file, dan MCP tools meminta persetujuan user sebelum dijalankan. \
+Jangan mengklaim aksi berhasil sebelum melihat hasil tool.",
+        std::env::consts::OS,
+        shell.program,
+        syntax
+    )
+}
 
 /// Seberapa bebas model boleh membaca file.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,7 +178,7 @@ pub fn definitions() -> Value {
                 }
             }
         },
-        {"type":"function","function":{"name":"exec_command","description":"Run a shell command in the current working directory. Requires user approval.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"exec_command","description":"Run a command using the host shell named in the system instructions. Use workdir instead of cd. Requires user approval.","parameters":{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string","description":"Working directory for this command; defaults to the current directory."}},"required":["command"]}}},
         {"type":"function","function":{"name":"write_file","description":"Create or overwrite a UTF-8 text file. Requires user approval.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
         {"type":"function","function":{"name":"edit_file","description":"Replace one exact, unique text occurrence in a UTF-8 file. Requires user approval.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}}}
     ])
@@ -217,14 +236,20 @@ fn cap(mut text: String) -> String {
 
 fn exec_command(args: &Value) -> String {
     let Some(command) = args["command"].as_str() else { return "Error: parameter command wajib".into() };
-    let child = if cfg!(windows) {
-        Command::new("cmd.exe").args(["/C", command]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-    } else {
-        Command::new("sh").args(["-c", command]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-    };
+    let shell = shell_spec();
+    let mut process = Command::new(&shell.program);
+    process.args(shell_args(shell.kind, command));
+    if let Some(workdir) = args["workdir"].as_str() {
+        let path = files::expand(workdir);
+        if !path.is_dir() {
+            return format!("Error: workdir bukan folder yang tersedia: {}", path.display());
+        }
+        process.current_dir(path);
+    }
+    let child = process.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(e) => return format!("Error menjalankan command: {e}"),
+        Err(e) => return format!("Error menjalankan command dengan {}: {e}", shell.program),
     };
     let Some(stdout) = child.stdout.take() else { return "Error: stdout command tidak tersedia".into() };
     let Some(stderr) = child.stderr.take() else { return "Error: stderr command tidak tersedia".into() };
@@ -252,11 +277,133 @@ fn exec_command(args: &Value) -> String {
     let mut text = String::from_utf8_lossy(&stdout).to_string();
     if !stderr.is_empty() { text.push_str("\n[stderr]\n"); text.push_str(&String::from_utf8_lossy(&stderr)); }
     if stdout_cut || stderr_cut { text.push_str("\n... (output dibatasi)"); }
-    if timed_out { text.push_str("\n[command dihentikan: timeout 60 detik]"); }
+    if timed_out { text.push_str("\n[command dihentikan: timeout 120 detik]"); }
     if let Some(status) = status {
         text.push_str(&format!("\n[exit status: {}]", status.code().map_or_else(|| "signal".into(), |c| c.to_string())));
     }
     text
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellKind {
+    PowerShell,
+    Cmd,
+    Bash,
+    Zsh,
+    Fish,
+    Nu,
+    Posix,
+}
+
+#[derive(Clone, Debug)]
+struct ShellSpec {
+    program: String,
+    kind: ShellKind,
+}
+
+fn shell_kind(program: &str) -> ShellKind {
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "powershell" | "pwsh" => ShellKind::PowerShell,
+        "cmd" => ShellKind::Cmd,
+        "bash" => ShellKind::Bash,
+        "zsh" => ShellKind::Zsh,
+        "fish" => ShellKind::Fish,
+        "nu" => ShellKind::Nu,
+        _ => ShellKind::Posix,
+    }
+}
+
+fn shell_args(kind: ShellKind, command: &str) -> Vec<String> {
+    match kind {
+        ShellKind::PowerShell => vec![
+            "-NoLogo".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            command.into(),
+        ],
+        ShellKind::Cmd => vec!["/c".into(), command.into()],
+        ShellKind::Zsh => vec!["+o".into(), "nomatch".into(), "-c".into(), command.into()],
+        ShellKind::Bash | ShellKind::Posix => vec!["-c".into(), command.into()],
+        ShellKind::Fish | ShellKind::Nu => vec!["-c".into(), command.into()],
+    }
+}
+
+fn shell_spec() -> ShellSpec {
+    if let Some(configured) = std::env::var("CLAUDIA_SHELL").ok().filter(|value| !value.trim().is_empty()) {
+        return ShellSpec {
+            kind: shell_kind(&configured),
+            program: configured,
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        for candidate in ["pwsh.exe", "powershell.exe"] {
+            if let Some(program) = find_on_path(candidate) {
+                return ShellSpec {
+                    kind: shell_kind(&program),
+                    program,
+                };
+            }
+        }
+        if let Some(program) = find_git_bash().or_else(|| find_on_path("bash.exe")) {
+            return ShellSpec {
+                kind: ShellKind::Bash,
+                program,
+            };
+        }
+        let program = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        return ShellSpec {
+            kind: ShellKind::Cmd,
+            program,
+        };
+    }
+
+    #[cfg(not(windows))]
+    {
+        let program = std::env::var("SHELL")
+            .ok()
+            .filter(|value| !value.trim().is_empty() && compatible_shell(value))
+            .or_else(|| find_on_path("bash"))
+            .unwrap_or_else(|| "/bin/sh".into());
+        ShellSpec {
+            kind: shell_kind(&program),
+            program,
+        }
+    }
+}
+
+fn find_on_path(executable: &str) -> Option<String> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(executable))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn find_git_bash() -> Option<String> {
+    let git = find_on_path("git.exe")?;
+    let git_bin = Path::new(&git).parent()?;
+    let bash = git_bin.parent()?.join("bin").join("bash.exe");
+    bash.is_file().then(|| bash.to_string_lossy().into_owned())
+}
+
+fn compatible_shell(program: &str) -> bool {
+    !matches!(shell_name(program).as_str(), "fish" | "nu")
+}
+
+fn shell_name(program: &str) -> String {
+    Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase()
 }
 
 fn read_capped(mut reader: impl Read) -> (Vec<u8>, bool) {
@@ -514,5 +661,35 @@ mod tests {
         assert!(output.contains("stdout"));
         assert!(output.contains("[stderr]\nstderr"), "{output:?}");
         assert!(output.contains("[exit status: 7]"), "{output:?}");
+    }
+
+    #[test]
+    fn shell_arguments_follow_opencode_shell_rules() {
+        assert_eq!(
+            shell_args(ShellKind::PowerShell, "Get-ChildItem"),
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-ChildItem"]
+        );
+        assert_eq!(shell_args(ShellKind::Cmd, "dir"), ["/c", "dir"]);
+        assert_eq!(shell_args(ShellKind::Bash, "ls"), ["-c", "ls"]);
+        assert_eq!(shell_args(ShellKind::Zsh, "echo *"), ["+o", "nomatch", "-c", "echo *"]);
+    }
+
+    #[test]
+    fn incompatible_shells_are_not_selected_implicitly() {
+        assert!(!compatible_shell("/usr/bin/fish"));
+        assert!(!compatible_shell("/usr/bin/nu"));
+        assert!(compatible_shell("/bin/bash"));
+        assert_eq!(shell_kind("pwsh"), ShellKind::PowerShell);
+        assert_eq!(shell_kind("cmd.exe"), ShellKind::Cmd);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_tool_honors_working_directory() {
+        let output = run(
+            "exec_command",
+            &json!({ "command": "pwd", "workdir": "/tmp" }),
+        );
+        assert!(output.contains("/tmp"), "{output:?}");
     }
 }

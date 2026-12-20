@@ -239,7 +239,7 @@ impl App {
             };
         let mut system = self.cfg.system.clone();
         if tools_on {
-            system.push_str(tools::TOOL_PROMPT);
+            system.push_str(&tools::tool_prompt());
         }
         let mut history = vec![Message::new(Role::System, system)];
         let start = self.messages.len().saturating_sub(HISTORY_LIMIT);

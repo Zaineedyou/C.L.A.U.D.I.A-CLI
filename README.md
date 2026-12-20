@@ -37,7 +37,7 @@ dan isinya dikirim bareng pesan berikutnya. Hanya teks (maks 100 KB per file, 30
 Tools: `list_dir`, `read_file`, `find_files`, `grep`, `exec_command`, `write_file`, dan `edit_file`. Pada mode `auto` (bawaan),
 tools ditawarkan untuk permintaan coding/file/command yang relevan. `/tools on` selalu menawarkan tools, `/tools off` mematikannya;
 `/akses` tetap menjadi alias dan `CLAUDIA_FILES=auto|on|off` mengatur nilai awal. Command, penulisan/edit file, dan setiap MCP tool
-memerlukan persetujuan di TUI (`y`/Enter izinkan, `n`/Esc tolak). Output command dibatasi 60 KB; file yang ditulis maksimal 2 MB.
+memerlukan persetujuan di TUI (`y`/Enter izinkan, `n`/Esc tolak). Command memakai shell host: Windows memilih PowerShell (`pwsh`/`powershell`), lalu Git Bash jika terpasang, lalu `cmd.exe`; Linux/macOS memakai `$SHELL` atau Bash/sh. Prompt model menyebut shell dan sintaks yang harus dipakai. `CLAUDIA_SHELL` bisa menentukan executable shell secara eksplisit. `exec_command` menerima `workdir`; output dibatasi 60 KB dan timeout foreground 120 detik.
 
 MCP mendukung server **stdio lokal**. Simpan konfigurasi di `~/.config/claudia/mcp.json` (atau `$XDG_CONFIG_HOME/claudia/mcp.json`):
 
